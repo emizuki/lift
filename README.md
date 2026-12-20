@@ -6,6 +6,8 @@ Lift removes objects from photos locally on Apple silicon Macs running macOS 14 
 
 Open Lift and download a model. Brush over an object, click **Remove Object**, then press `\` to compare with the original. Export saves a new PNG at the original dimensions.
 
+![Lift on macOS with a rowboat marked for removal and OSOR-SDXL selected](assets/lift.webp)
+
 ## Models
 
 Open **Manage Models** (`⌘,`) to download, import, switch or delete models. Start with **OSOR-SDXL** for everyday edits, especially objects that cast shadows.
