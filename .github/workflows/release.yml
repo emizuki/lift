@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (X.Y.Z)
+        required: true
+        type: string
+      dry_run:
+        description: Sign and notarize without publishing a release
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: release-${{ inputs.version }}
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      LIFT_VERSION: ${{ inputs.version }}
+      LIFT_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check version, tag and CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $LIFT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Version must be X.Y.Z'; exit 1; }
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$LIFT_VERSION" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$LIFT_VERSION" <<< "$tags"; then
+            echo "::error::Tag v$LIFT_VERSION already exists"
+            exit 1
+          fi
+          ci=$(gh run list -w ci.yml -c "$GITHUB_SHA" -b main -e push -L 1 --json status,conclusion -q '.[] | "\(.status) \(.conclusion)"')
+          [[ $ci == 'completed success' ]] || { echo "::error::CI on this commit: ${ci:-none}"; exit 1; }
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.9.28'
+          enable-cache: false
+      - run: ./build.sh
+
+      - name: Sign with Developer ID
+        env:
+          P12: ${{ secrets.APPLE_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        shell: bash
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/lift.keychain-db"
+          cert="$RUNNER_TEMP/developer.p12"
+          password=$(uuidgen)
+          trap 'rm -f "$cert"; security delete-keychain "$keychain"' EXIT
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<< "$P12" > "$cert"
+          security import "$cert" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert"
+          unset P12 P12_PASSWORD
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
+          [[ $identity =~ ^[[:xdigit:]]{40}$ ]] || { echo '::error::Expected one Developer ID Application certificate'; exit 1; }
+          bash Tools/sign.sh "$identity"
+
+      - name: Notarize and staple
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        shell: bash
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/key.p8"
+          trap 'rm -f "$key"' EXIT
+          base64 --decode <<< "$API_KEY" > "$key"
+          unset API_KEY
+          ditto -c -k --keepParent .build/Lift.app "$RUNNER_TEMP/submit.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/submit.zip" --wait --output-format json \
+            --key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID" | tee "$RUNNER_TEMP/notary.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
+          xcrun stapler staple .build/Lift.app
+          xcrun stapler validate .build/Lift.app
+          codesign --verify --deep --strict .build/Lift.app
+          ditto -c -k --keepParent .build/Lift.app "Lift-$LIFT_VERSION.zip"
+
+      - if: inputs.dry_run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Lift-${{ inputs.version }}
+          path: Lift-${{ inputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Tag the tested commit and publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Refuse a tag created by someone else while the app was being notarized.
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/v$LIFT_VERSION" -f sha="$GITHUB_SHA"
+          gh release create "v$LIFT_VERSION" "Lift-$LIFT_VERSION.zip" \
+            --verify-tag --title "Lift $LIFT_VERSION" --generate-notes

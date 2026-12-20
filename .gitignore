@@ -5,3 +5,7 @@ samples/
 results*/
 .DS_Store
 .build/
+Lift-*.zip
+*.p12
+*.p8
+p12.pass
