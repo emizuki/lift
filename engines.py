@@ -25,21 +25,21 @@ def autoencoder(config, weights):
 
 
 class LaMa:
-    def __init__(self):
-        self.model = torch.jit.load(str(WEIGHTS / 'big-lama.pt'), map_location='cpu').eval().to(DEVICE)
+    def __init__(self, weights=WEIGHTS):
+        self.model = torch.jit.load(str(weights / 'big-lama.pt'), map_location='cpu').eval().to(DEVICE)
 
     def __call__(self, image, mask, seed):
         return self.model(image, mask).clamp(0, 1), mask
 
 
 class SDXL:
-    def __init__(self):
+    def __init__(self, weights=WEIGHTS):
         from diffusers import DDPMScheduler, UNet2DConditionModel
-        config = json.loads((WEIGHTS / 'unet.json').read_text())
+        config = json.loads((weights / 'unet.json').read_text())
         with torch.device('meta'):
             self.net = UNet2DConditionModel.from_config(config, out_channels=5)
-        base = load_file(WEIGHTS / 'unet.safetensors')
-        adapter = load_file(WEIGHTS / 'phase2.safetensors')
+        base = load_file(weights / 'unet.safetensors')
+        adapter = load_file(weights / 'phase2.safetensors')
         if len(adapter) != 2 * 771 + 2:
             raise ValueError('Expected 771 SDXL Phase II LoRA pairs and the trained output head')
         for key, weight in base.items():
@@ -57,10 +57,10 @@ class SDXL:
             raise ValueError(f'Unused adapter keys: {list(adapter)[:4]}')
         self.net.load_state_dict(base, assign=True)
         self.net.eval()
-        self.vae = autoencoder(WEIGHTS / 'vae.json', WEIGHTS / 'vae.safetensors')
+        self.vae = autoencoder(weights / 'vae.json', weights / 'vae.safetensors')
         self.prompt = {k: v.to(DEVICE, torch.float16)
-                       for k, v in load_file(WEIGHTS / 'prompt.safetensors').items()}
-        scheduler = DDPMScheduler.from_config(json.loads((WEIGHTS / 'scheduler.json').read_text()))
+                       for k, v in load_file(weights / 'prompt.safetensors').items()}
+        scheduler = DDPMScheduler.from_config(json.loads((weights / 'scheduler.json').read_text()))
         self.t = torch.tensor([400], device=DEVICE)
         alpha = scheduler.alphas_cumprod[400]
         self.signal, self.noise = float(alpha.sqrt()), float((1 - alpha).sqrt())
@@ -87,11 +87,11 @@ def decode(vae, original, restored, logits):
     return (rgb * 0.5 + 0.5).clamp(0, 1), F.interpolate(alpha, scale_factor=8, mode='bilinear')
 
 
-def load(name):
+def load(name, weights=WEIGHTS, stage=None):
     if not torch.backends.mps.is_available():
         raise RuntimeError('Requires PyTorch with Metal support on a Mac')
     torch.mps.set_per_process_memory_fraction(0.80)
     if name == 'flux':
         from flux import Flux
-        return Flux()
-    return {'sdxl': SDXL, 'lama': LaMa}[name]()
+        return Flux(weights, stage)
+    return {'sdxl': SDXL, 'lama': LaMa}[name](weights)

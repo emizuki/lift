@@ -1,6 +1,8 @@
 """OSOR-FLUX-Fill Phase II. Stream one frozen transformer block at a time on Apple Silicon."""
 import json
 from contextlib import ExitStack
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import torch
 from safetensors import safe_open
@@ -9,26 +11,31 @@ from torch import nn
 
 from engines import WEIGHTS, DEVICE, autoencoder, decode, fuse
 
-ROOT = WEIGHTS / 'flux'
-DIT = ROOT / 'transformer'
 DTYPE = torch.bfloat16
 
 
 @torch.inference_mode()
-def cache_prompt():
+def cache_prompt(root):
     from transformers import CLIPTextModel, CLIPTokenizer, T5EncoderModel, T5Tokenizer
     prompt = 'Remove the instance of object'
     def encode(tokenizer, encoder, suffix, length):
-        tok = tokenizer.from_pretrained(ROOT / ('tokenizer' + suffix), local_files_only=True)
+        tok = tokenizer.from_pretrained(root / ('tokenizer' + suffix), local_files_only=True)
         tokens = tok([prompt], padding='max_length', max_length=length, truncation=True, return_tensors='pt')
-        model = encoder.from_pretrained(ROOT / ('text_encoder' + suffix), torch_dtype=DTYPE,
+        model = encoder.from_pretrained(root / ('text_encoder' + suffix), torch_dtype=DTYPE,
                                         low_cpu_mem_usage=True, local_files_only=True).to(DEVICE).eval()
         return model(tokens.input_ids.to(DEVICE))
     pooled = encode(CLIPTokenizer, CLIPTextModel, '', 77).pooler_output.cpu().contiguous()
     sequence = encode(T5Tokenizer, T5EncoderModel, '_2', 512).last_hidden_state.cpu().contiguous()
     if not (torch.isfinite(pooled).all() and torch.isfinite(sequence).all()):
         raise ArithmeticError('Non-finite FLUX text embeddings')
-    save_file({'sequence': sequence, 'pooled': pooled}, ROOT / 'prompt.safetensors')
+    # Cancellation can kill this process mid-write. Only publish a complete cache.
+    with NamedTemporaryFile(dir=root, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        save_file({'sequence': sequence, 'pooled': pooled}, temporary)
+        temporary.replace(root / 'prompt.safetensors')
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def block_weights(layer, prefix, index, adapter):
@@ -43,7 +50,7 @@ def block_weights(layer, prefix, index, adapter):
                 continue
             file = index[key]
             if file not in shards:
-                shards[file] = stack.enter_context(safe_open(DIT / file, framework='pt'))
+                shards[file] = stack.enter_context(safe_open(file, framework='pt'))
             weight = shards[file].get_tensor(key).to(DEVICE, DTYPE)
             stem = key.removesuffix('.weight')
             down = adapter.get(stem + '.lora_A.default.weight')
@@ -68,12 +75,14 @@ class StreamBlock(nn.Module):
         return output
 
 
-def transformer():
+def transformer(weights):
     from diffusers import FluxTransformer2DModel
+    dit = weights / 'flux/transformer'
     with torch.device('meta'):
-        net = FluxTransformer2DModel.from_config(json.loads((DIT / 'config.json').read_text()), out_channels=68)
-    index = json.loads((DIT / 'diffusion_pytorch_model.safetensors.index.json').read_text())['weight_map']
-    params = torch.load(WEIGHTS / 'flux_phase2.pth', map_location='cpu', weights_only=True, mmap=True)
+        net = FluxTransformer2DModel.from_config(json.loads((dit / 'config.json').read_text()), out_channels=68)
+    files = json.loads((dit / 'diffusion_pytorch_model.safetensors.index.json').read_text())['weight_map']
+    index = {key: dit / file for key, file in files.items()}
+    params = torch.load(weights / 'flux_phase2.pth', map_location='cpu', weights_only=True, mmap=True)
     adapter = {k.removeprefix('transformer.base_model.model.'): v for k, v in params.items()}
     expected = {'proj_out.weight', 'proj_out.bias'}
     for k in net.state_dict():
@@ -102,13 +111,18 @@ def unpack(x, h, w):
 
 
 class Flux:
-    def __init__(self):
-        if not (ROOT / 'prompt.safetensors').exists():
-            cache_prompt()
+    def __init__(self, weights=WEIGHTS, stage=None):
+        root = weights / 'flux'
+        if not (root / 'prompt.safetensors').exists():
+            if stage:
+                stage('Preparing the FLUX prompt cache for first use…')
+            cache_prompt(root)
             torch.mps.empty_cache()
-        self.prompt = load_file(ROOT / 'prompt.safetensors', device=DEVICE)
-        self.vae = autoencoder(ROOT / 'vae/config.json', ROOT / 'vae/diffusion_pytorch_model.safetensors')
-        self.net = transformer()
+            if stage:
+                stage('Loading FLUX weights…')
+        self.prompt = load_file(root / 'prompt.safetensors', device=DEVICE)
+        self.vae = autoencoder(root / 'vae/config.json', root / 'vae/diffusion_pytorch_model.safetensors')
+        self.net = transformer(weights)
 
     def __call__(self, image, mask, seed):
         torch.manual_seed(seed)

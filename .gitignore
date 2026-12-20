@@ -4,3 +4,4 @@ weights/
 samples/
 results*/
 .DS_Store
+.build/
