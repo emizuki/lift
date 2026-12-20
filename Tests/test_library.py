@@ -87,6 +87,12 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertFalse(self.request('delete')['lama']['damaged'])
         self.assertEqual(self.source.read_bytes(), b'other')
 
+    def test_browsing_the_library_in_finder_does_not_prevent_reinstall(self):
+        self.request('import', source=str(self.weights))
+        (self.target.parent / '.DS_Store').write_bytes(b'finder metadata')
+        self.request('delete')
+        self.assertTrue(self.request('import', source=str(self.weights))['lama']['installed'])
+
     def test_same_size_wrong_lama_is_not_published(self):
         self.source.write_bytes(b'wrong')
         self.assertIn('big-lama.pt', self.request('import', source=str(self.weights), error=True))
@@ -153,6 +159,19 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertFalse(stage.exists())
         self.assertEqual(self.source.read_bytes(), b'model')
 
+    def test_list_does_not_reap_foreign_content_in_abandoned_import(self):
+        self.request('import', source=str(self.weights))
+        stage = self.root / '.lama.import'
+        self.target.parent.rename(stage)
+        original = stage / 'original.png'
+        original.write_bytes(b'keep')
+        self.assertTrue(self.request('list')['lama']['damaged'])
+        self.assertEqual(original.read_bytes(), b'keep')
+        self.request('import', source=str(self.project), error=True)
+        self.assertFalse(self.request('delete')['lama']['damaged'])
+        self.assertFalse((stage / self.target.name).exists())
+        self.assertEqual(original.read_bytes(), b'keep')
+
     def test_list_reclaims_empty_cancelled_downloads(self):
         hub = self.server((200, {}, b''))
         self.models['lama']['big-lama.pt'] = self.asset(b'model', hub.url)
@@ -163,6 +182,76 @@ class ModelLibraryTests(unittest.TestCase):
         (self.root / '.lama.partial').mkdir()
         self.assertEqual(self.request('list')['lama']['partial'], 0)
         self.assertFalse((self.root / '.lama.partial').exists())
+
+    def test_foreign_staging_paths_do_not_block_other_models_or_get_adopted(self):
+        self.root.mkdir()
+        partial = self.root / '.flux.partial'
+        partial.mkdir()
+        original = partial / 'notes'
+        original.write_text('keep')
+        importing = self.root / '.sdxl.import'
+        importing.symlink_to(self.weights)
+        models = self.request('list')
+        for key in ('flux', 'sdxl'):
+            self.assertFalse(models[key]['damaged'])
+            self.assertEqual(models[key]['partial'], 0)
+            self.request('delete', key, error=True)
+            self.request('import', key, source=str(self.project), error=True)
+        self.assertTrue(self.request('import', source=str(self.project))['lama']['installed'])
+        self.assertEqual(original.read_text(), 'keep')
+        self.assertTrue(importing.is_symlink())
+        self.assertEqual(self.source.read_bytes(), b'model')
+
+    def test_delete_cleans_managed_partial_without_removing_added_contents(self):
+        hub = self.server((200, {}, b'{'))
+        self.models['flux']['flux/vae/config.json'] = self.asset(b'{}', hub.url)
+        self.request('download', 'flux', token='test', error=True)
+        stage = self.root / '.flux.partial'
+        extra = stage / 'flux/vae/notes'
+        extra.write_text('keep')
+        unrelated = stage / 'photos'
+        unrelated.mkdir()
+        models = self.request('list')
+        self.assertTrue(models['flux']['damaged'])
+        self.assertEqual(models['flux']['partial'], 0)
+        self.request('download', 'flux', token='test', error=True)
+        self.assertFalse(self.request('delete', 'flux')['flux']['damaged'])
+        self.assertFalse((stage / 'flux/vae/config.json').exists())
+        self.assertEqual(extra.read_text(), 'keep')
+        self.assertTrue(unrelated.is_dir())
+        self.request('delete', 'flux', error=True)
+
+    def test_repair_and_delete_do_not_remove_files_added_to_installation(self):
+        self.request('import', source=str(self.weights))
+        self.target.write_bytes(b'wrong')
+        extra = self.target.parent / 'photo.png'
+        extra.write_bytes(b'keep')
+        self.request('import', source=str(self.weights), error=True)
+        self.assertTrue(self.request('list')['lama']['damaged'])
+        self.request('delete')
+        self.assertFalse(self.target.exists())
+        self.assertEqual(extra.read_bytes(), b'keep')
+
+    def test_foreign_partial_does_not_prevent_deleting_installed_copy(self):
+        self.request('import', source=str(self.weights))
+        partial = self.root / '.lama.partial'
+        partial.symlink_to(self.project)
+        self.assertTrue(self.request('list')['lama']['installed'])
+        self.assertFalse(self.request('delete')['lama']['installed'])
+        self.assertTrue(partial.is_symlink())
+        self.assertEqual(self.source.read_bytes(), b'model')
+
+    def test_repair_replaces_damaged_weights_and_deletes_generated_flux_cache(self):
+        vae = self.weights / 'flux/vae'
+        vae.mkdir(parents=True)
+        (vae / 'config.json').write_bytes(b'{}')
+        (self.weights / 'flux_phase2.pth').write_bytes(b'abc')
+        self.request('import', 'flux', source=str(self.weights))
+        cache = self.root / 'flux/flux/prompt.safetensors'
+        cache.write_bytes(b'generated')
+        (self.root / 'flux/flux_phase2.pth').unlink()
+        self.assertTrue(self.request('import', 'flux', source=str(self.weights))['flux']['installed'])
+        self.assertFalse(cache.exists())
 
     def test_nested_link_in_partial_never_writes_outside_store(self):
         hub = self.server((200, {}, b'{'))

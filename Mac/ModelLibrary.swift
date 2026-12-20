@@ -13,7 +13,7 @@ struct ModelLibrary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Models").font(.title2.weight(.semibold))
-            Text("Download a model or import a weights folder. Lift keeps a separate copy on this Mac.")
+            Text("Download a model or import a folder of model files. Lift keeps its own copy.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 if editor.models.isEmpty {
@@ -27,11 +27,11 @@ struct ModelLibrary: View {
                 Divider()
             }
             if !editor.installed(.flux) {
-                DisclosureGroup("FLUX download access", isExpanded: $showAuth) {
+                DisclosureGroup("FLUX downloads require Hugging Face access", isExpanded: $showAuth) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Accept the [FLUX.1 Fill license](https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev) first. Use your existing Hugging Face login or enter a read token for this download only.")
+                        Text("Accept the [FLUX.1 Fill license](https://huggingface.co/black-forest-labs/FLUX.1-Fill-dev), then enter a read token with access to this gated model. Leave it blank if you’ve signed in with `hf auth login`. Lift uses the token you enter only for this download.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        SecureField("Hugging Face token (optional)", text: $token).textFieldStyle(.roundedBorder)
+                        SecureField("Hugging Face read token", text: $token).textFieldStyle(.roundedBorder)
                     }.padding(.top, 6)
                 }
             }
@@ -112,7 +112,7 @@ struct ModelLibrary: View {
                 Label("Incomplete installation. Import or download again.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).font(.callout)
             } else if !model.installed, model.partial > 0 {
-                Text("\(bytes(model.partial)) saved on this Mac").font(.caption).foregroundStyle(.secondary)
+                Text("\(bytes(model.partial)) downloaded").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

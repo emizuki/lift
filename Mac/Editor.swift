@@ -25,16 +25,17 @@ import UniformTypeIdentifiers
     var running: Bool { stage != nil }
     var hasEdits: Bool { photo?.hasEdits == true }
     var dirty: Bool { photo?.dirty == true }
+    private var canEdit: Bool { !running && !comparing && !canvas.isDrawing }
     var canRun: Bool {
-        photo != nil && selected != nil && !running && (!libraryBusy || transfer != nil) && !comparing && canvas.hasMask
+        canEdit && photo != nil && selected != nil && (!libraryBusy || transfer != nil) && canvas.hasMask
     }
     var transferLabel: String? {
         guard let transfer else { return nil }
         guard let done = progress?.completed, let total = progress?.total, total > 0 else { return transfer.name + "…" }
         return "\(transfer.name) · \(done * 100 / total)%"
     }
-    var canUndo: Bool { !running && !comparing && (canvas.canUndo || hasEdits) }
-    var canRedo: Bool { !running && !comparing && (canvas.canRedo || (!canvas.canUndo && photo?.canRedo == true)) }
+    var canUndo: Bool { canEdit && (canvas.canUndo || hasEdits) }
+    var canRedo: Bool { canEdit && (canvas.canRedo || (!canvas.canUndo && photo?.canRedo == true)) }
 
     init(resources: URL = Bundle.main.resourceURL!,
          root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -69,7 +70,11 @@ import UniformTypeIdentifiers
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.message = "Choose the weights folder containing \(id.name). Lift makes its own copy."
+        switch id {
+        case .lama: panel.message = "Choose the folder containing big-lama.pt."
+        case .sdxl: panel.message = "Choose the OSOR-SDXL weights folder containing phase2.safetensors, unet.json and the other model files."
+        case .flux: panel.message = "Choose the folder containing flux_phase2.pth and the flux subfolder."
+        }
         panel.prompt = "Import Model"
         panel.directoryURL = defaults.url(forKey: "importDirectory")
         if panel.runModal() == .OK, let url = panel.url {

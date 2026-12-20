@@ -115,6 +115,21 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(result.getpixel((13, 8)), (50, 30, 10, 241))
             self.assertEqual(list(Path(folder).iterdir()), [output])
 
+    def test_output_cannot_alias_input_through_a_linked_directory(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            alias = path / 'alias'
+            alias.symlink_to(path)
+            image = path / 'input.png'
+            mask = path / 'mask.png'
+            Image.new('RGB', (37, 53)).save(image)
+            Image.new('L', (37, 53)).save(mask)
+            for source in (image, mask):
+                request = dict(action='erase', model='lama', size=512, root=folder,
+                               image=str(image), mask=str(mask), output=str(alias / source.name))
+                with self.assertRaisesRegex(ValueError, 'output'):
+                    worker.Worker(self.fail).erase(request)
+
     def test_missing_model_rejects_valid_request_before_inference(self):
         with TemporaryDirectory() as folder:
             image = Path(folder) / 'image.png'

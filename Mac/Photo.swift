@@ -13,7 +13,7 @@ final class Photo {
     private var saved: URL
     var input: URL { history[position] }
     var mask: URL { directory.appendingPathComponent("mask.png") }
-    var dirty: Bool { input != saved }
+    var dirty: Bool { hasEdits && input != saved }
     var hasEdits: Bool { position > 0 }
     var canRedo: Bool { position + 1 < history.count }
 
@@ -87,7 +87,12 @@ final class Photo {
     }
 
     func export(to url: URL) throws {
-        if url.resolvingSymlinksInPath().standardizedFileURL == source.resolvingSymlinksInPath().standardizedFileURL {
+        // Different spellings and hard links can name the same file. Keep the
+        // path check too, in case the original has been moved since opening.
+        var target = stat(), original = stat()
+        let sameFile = stat(url.path, &target) == 0 && stat(source.path, &original) == 0
+            && target.st_dev == original.st_dev && target.st_ino == original.st_ino
+        if sameFile || url.resolvingSymlinksInPath().standardizedFileURL == source.resolvingSymlinksInPath().standardizedFileURL {
             throw LiftError("Choose another name to keep the original photo intact.")
         }
         try Data(contentsOf: input, options: .mappedIfSafe).write(to: url, options: .atomic)

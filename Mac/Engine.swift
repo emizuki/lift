@@ -15,7 +15,7 @@ enum Engine: String, CaseIterable, Codable {
         switch self {
         case .lama: return "Fast touch-ups on simple backgrounds."
         case .sdxl: return "Everyday removal, including cast shadows."
-        case .flux: return "Detailed fills at 1024 px. Slower on this Mac."
+        case .flux: return "Detailed fills at up to 1024 px."
         }
     }
 }

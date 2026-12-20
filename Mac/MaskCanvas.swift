@@ -21,6 +21,7 @@ final class MaskCanvas: NSView {
 
     private var mask: StrokeMask?
     var hasMask: Bool { mask?.hasMask == true }
+    var isDrawing: Bool { mask?.isDrawing == true }
     var canUndo: Bool { mask?.canUndo == true }
     var canRedo: Bool { mask?.canRedo == true }
     private(set) var zoom: CGFloat = 1

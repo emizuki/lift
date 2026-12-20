@@ -149,7 +149,7 @@ class Worker:
         root, image, mask, output = (Path(request[key]) for key in ('root', 'image', 'mask', 'output'))
         if not all(p.is_absolute() for p in (root, image, mask, output)):
             raise ValueError('Use absolute paths for the model store and images.')
-        if output in (image, mask):
+        if output in (image, mask) or (output.exists() and (output.samefile(image) or output.samefile(mask))):
             raise ValueError('The output must not replace the input image or mask.')
         weights = root / model
         if self.weights is not None and self.weights != weights:

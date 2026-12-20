@@ -97,7 +97,7 @@ def valid_root(root):
 
 def managed(folder):
     if folder.is_symlink():
-        raise LibraryError('The model folder cannot be a symbolic link.')
+        raise LibraryError(f'{folder.name} is a symbolic link. Move it out of the model library first.')
     if not folder.exists():
         return False
     marker = folder / RECEIPT
@@ -105,39 +105,76 @@ def managed(folder):
     if folder.name.startswith('.') and folder.is_dir() and not any(folder.iterdir()):
         return True
     if not folder.is_dir() or not marker.is_file() or marker.is_symlink() or marker.stat().st_nlink != 1:
-        raise LibraryError('This folder is not managed by Lift. Move it out of the model library first.')
+        raise LibraryError(f'Lift does not manage {folder.name}. Move it out of the model library first.')
     return True
 
 
-def remove(folder):
+def _entries(folder, model):
+    """Walk only model directories, children first. Never descend into a link or a foreign directory."""
+    assets = MODELS[model]
+    directories = {str(parent) for name in assets for parent in Path(name).parents if parent.name}
+
+    def visit(directory):
+        for path in directory.iterdir():
+            name = str(path.relative_to(folder))
+            if name == RECEIPT:
+                continue
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                owned = name in directories
+                if owned:
+                    yield from visit(path)
+            else:
+                cache = model == 'flux' and folder.name == model and name == 'flux/prompt.safetensors'
+                # Finder creates metadata inside model folders opened via Show in Finder.
+                owned = (name in assets or cache or path.name == '.DS_Store') and stat.S_ISREG(info.st_mode)
+                if stat.S_ISLNK(info.st_mode):
+                    owned = name in assets or cache or name in directories
+            yield name, info, owned
+
+    yield from visit(folder)
+
+
+def _unexpected(folder):
+    return LibraryError(f'There are other files in {folder.name}. Move them out of the model library first.')
+
+
+def remove(folder, model, *, preserve_extra=False):
     if not managed(folder):
-        return
+        return False
+    entries = []
+    for name, info, owned in _entries(folder, model):
+        if owned:
+            entries.append((name, info))
+        elif not preserve_extra:
+            raise _unexpected(folder)
+    # Never recursively remove a tree. Explicit deletion can reclaim Lift's
+    # files while leaving anything the user added, including empty folders.
+    for name, info in entries:
+        path = folder / name
+        if not stat.S_ISDIR(info.st_mode):
+            path.unlink()
+        elif not any(path.iterdir()):
+            path.rmdir()
     # Keep ownership verifiable if an interrupted delete leaves files behind.
-    for child in folder.iterdir():
-        if child.name == RECEIPT:
-            continue
-        if child.is_symlink() or not child.is_dir():
-            child.unlink()
-        else:
-            shutil.rmtree(child)
     (folder / RECEIPT).unlink(missing_ok=True)
-    folder.rmdir()
+    if not any(folder.iterdir()):
+        folder.rmdir()
+    return True
 
 
 def files(folder, model):
     """Reject links before touching any child, including partially downloaded files."""
     result = {}
-    for path in folder.rglob('*'):
-        info = path.lstat()
+    for name, info, owned in _entries(folder, model):
+        if not owned and folder.name != model:
+            raise _unexpected(folder)
         if stat.S_ISDIR(info.st_mode):
             continue
-        name = str(path.relative_to(folder))
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise LibraryError('Unsafe link or special file in the model library.')
         if name in MODELS[model]:
             result[name] = info
-        elif name != RECEIPT and folder.name != model:
-            raise LibraryError('Unexpected file in the download folder. Delete the partial download first.')
     return result
 
 
@@ -167,20 +204,28 @@ def installed(root, model):
 
 
 def status(root, model, cleanup=False):
-    stage = root / f'.{model}.partial'
     assets = MODELS[model]
     partial = 0
-    if cleanup:
-        remove(root / f'.{model}.import')
-    if managed(stage):
-        partial = sum(min(info.st_size, assets[name].size) for name, info in files(stage, model).items())
-        if cleanup and not partial:
-            remove(stage)
     ready = installed(root, model)
     try:
         damaged = not ready and managed(root / model)
-    except LibraryError:
+    except (OSError, LibraryError):
         damaged = False  # Don't offer deletion of foreign folders or symlinks.
+    for suffix in ('partial', 'import'):
+        stage = root / f'.{model}.{suffix}'
+        try:
+            if not managed(stage):
+                continue
+        except (OSError, LibraryError):
+            continue  # An unrelated entry must not disable the entire library.
+        try:
+            if suffix == 'partial':
+                partial = sum(min(info.st_size, assets[name].size) for name, info in files(stage, model).items())
+            if cleanup and (suffix == 'import' or not partial):
+                remove(stage, model)
+        except (OSError, LibraryError):
+            # A managed but unsafe transfer can be deleted, not resumed.
+            damaged = not ready
     return dict(id=model, installed=ready, damaged=damaged, bytes=sum(a.size for a in assets.values()), partial=partial)
 
 
@@ -274,8 +319,11 @@ def install(root, model, source, session=None, token=None):
     folder = root / model
     partial = root / f'.{model}.partial'
     stage = root / f'.{model}.import' if source else partial
-    if managed(folder) and installed(root, model):
-        return
+    if managed(folder):
+        if installed(root, model):
+            return
+        if any(not owned for _, _, owned in _entries(folder, model)):
+            raise _unexpected(folder)
     existing = files(partial, model) if managed(partial) else {}
     stage.mkdir(mode=0o700, exist_ok=True)
     if not (stage / RECEIPT).exists():
@@ -305,10 +353,10 @@ def install(root, model, source, session=None, token=None):
     if not record or record != receipt(model, files(stage, model)):
         raise LibraryError('The model changed during installation. Try again.')
     (stage / RECEIPT).write_bytes(record)
-    remove(folder)
+    remove(folder, model)
     stage.rename(folder)
     if source:
-        remove(partial)
+        remove(partial, model)
     emit('progress', completed=total, total=total, file=name)
 
 
@@ -351,9 +399,15 @@ def handle(request):
 
         importing = root / f'.{model}.import'
         if action == 'delete':
-            remove(root / model)
-            remove(root / f'.{model}.partial')
-            remove(importing)
+            removed = False
+            foreign = None
+            for folder in (root / model, root / f'.{model}.partial', importing):
+                try:
+                    removed |= remove(folder, model, preserve_extra=True)
+                except LibraryError as exc:
+                    foreign = exc
+            if foreign and not removed:
+                raise foreign
         elif action == 'import':
             if not isinstance(request.get('source'), str) or not request['source']:
                 raise LibraryError('Choose the weights folder or its project folder.')
@@ -366,16 +420,15 @@ def handle(request):
             store = root.resolve()
             if source.is_relative_to(store) or store.is_relative_to(source):
                 raise LibraryError('Import weights from outside the model library.')
-            remove(importing)
+            remove(importing, model)
             try:
                 install(root, model, source)
             finally:
-                remove(importing)
+                remove(importing, model)
         elif action == 'download':
             token = request.get('token') or ''
             if not isinstance(token, str):
                 raise LibraryError(ACCESS)
-            remove(importing)
             download(root, model, token.strip())
         else:
             raise LibraryError('Unknown library action.')

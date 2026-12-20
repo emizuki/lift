@@ -93,7 +93,7 @@ struct Workspace: View {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 104, height: 104)
                 .accessibilityHidden(true)
             Text("Drop a photo here").font(.system(size: 24, weight: .semibold)).padding(.top, 16)
-            Text("Brush over an object to remove it on this Mac.")
+            Text("Brush over an object to remove it. Photos stay on your Mac.")
                 .foregroundStyle(.white.opacity(0.72)).padding(.top, 7)
             Button(action: editor.choosePhoto) { Text("Open Image…").frame(minWidth: 120) }
                 .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 24)
@@ -160,7 +160,7 @@ private struct Inspector: View {
                         ForEach([512, 768, 1024], id: \.self) { Text("\($0, format: .number.grouping(.never)) px").tag($0) }
                     }.disabled(editor.running).help("The result keeps the original photo dimensions.")
                 } else {
-                    Text("Download a model or import one from your Mac.").foregroundStyle(.secondary)
+                    Text("Download a model or import a folder of model files.").foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
