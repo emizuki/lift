@@ -1,0 +1,9 @@
+torch==2.11.0
+diffusers==0.32.2
+huggingface_hub==0.34.4
+safetensors==0.6.2
+numpy==2.2.6
+Pillow==12.2.0
+transformers==4.49.0
+sentencepiece==0.2.1
+accelerate==1.4.0
