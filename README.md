@@ -2,7 +2,9 @@
 
 Lift removes objects from photos locally on Apple silicon Macs running macOS 14 or later. No photos leave your Mac.
 
-Unzip the release, drag `Lift.app` to Applications, and download a model. Brush over an object, click **Remove Object**, then press `\` to compare with the original. Export saves a new PNG at the original dimensions.
+[Download the latest release](https://github.com/emizuki/lift/releases/latest), unzip it, and drag `Lift.app` to Applications.
+
+Open Lift and download a model. Brush over an object, click **Remove Object**, then press `\` to compare with the original. Export saves a new PNG at the original dimensions.
 
 ## Models
 
